@@ -11,6 +11,26 @@ import {
 } from './layout';
 import { brickTexture, flagstoneTexture, glowTexture, grimeTexture, leafTexture, seeded, skyTexture, soilTexture } from './textures';
 import type { Particles } from './particles';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { applySurface } from './surfaces';
+
+/** Bakes many static meshes that share one material into a single mesh: one draw call instead of dozens. */
+function bake(meshes: THREE.Mesh[], material: THREE.Material, shadows: boolean): THREE.Mesh {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const m of meshes) {
+    m.updateMatrixWorld(true);
+    const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+    g.applyMatrix4(m.matrixWorld);
+    for (const name of ['position', 'normal', 'uv']) if (!g.getAttribute(name)) throw new Error(`bake: missing ${name}`);
+    parts.push(g);
+  }
+  const merged = mergeGeometries(parts, false);
+  for (const g of parts) g.dispose();
+  const mesh = new THREE.Mesh(merged ?? new THREE.BufferGeometry(), material);
+  mesh.castShadow = shadows;
+  mesh.receiveShadow = true;
+  return mesh;
+}
 
 export const LAMP_COLOR = new THREE.Color(0xffc47a);
 const LAMP_POWER = 70;
@@ -123,7 +143,8 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   brick.repeat.set(HALF_Z / 2, 1);
   const plinthMat = new THREE.MeshStandardMaterial({ map: brick, roughness: 0.9 });
 
-  const ribGroup = new THREE.Group();
+  const ironParts: THREE.Mesh[] = [];
+  const ribGroup = { add: (m: THREE.Mesh) => { ironParts.push(m); } };
   // Low brick walls along each side and end.
   for (const side of [-1, 1]) {
     const wall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.9, HALF_Z * 2), plinthMat);
@@ -190,7 +211,6 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
       ribGroup.add(rail);
     }
   }
-  scene.add(ribGroup);
   // Columns.
   const columnGeo = new THREE.CylinderGeometry(0.22, 0.3, 1, 10);
   const columns = new THREE.InstancedMesh(columnGeo, iron, COLUMNS.length);
@@ -212,7 +232,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   const ring = new THREE.Mesh(new THREE.TorusGeometry(10.5, 0.16, 8, 64), iron);
   ring.rotation.x = Math.PI / 2;
   ring.position.y = 11.6;
-  scene.add(ring);
+  ironParts.push(ring);
   const drum = new THREE.Mesh(new THREE.CylinderGeometry(7, 7, 3, 32, 1, true), glass);
   drum.position.y = cupolaY + 1.5;
   scene.add(drum);
@@ -224,8 +244,9 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     const domeRib = new THREE.Mesh(new THREE.TorusGeometry(7, 0.07, 5, 24, Math.PI / 2), iron);
     domeRib.position.y = cupolaY + 3;
     domeRib.rotation.y = a;
-    scene.add(domeRib);
+    ironParts.push(domeRib);
   }
+  scene.add(bake(ironParts, iron, !low));
 
   // ---- fountain ----------------------------------------------------------
   const stone = new THREE.MeshStandardMaterial({ color: 0x7d8580, roughness: 0.7, map: flag });
@@ -252,13 +273,16 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
 
   // ---- beds and foliage --------------------------------------------------
   const soil = soilTexture(kit);
-  const soilMat = new THREE.MeshStandardMaterial({ map: soil, roughness: 1 });
+  const soilMat = new THREE.MeshStandardMaterial({ map: soil, roughness: 1, bumpMap: soil, bumpScale: 2 });
+  const barkMat = new THREE.MeshStandardMaterial({ color: 0x6a5440, roughness: 0.95 });
+  applySurface(kit, barkMat, 'bark');
   const edgeMat = new THREE.MeshStandardMaterial({ color: 0x5c5850, roughness: 0.85, map: flag });
   const leafMats = [
     swayingMaterial(leafTexture(kit, 1, 110), swayClock),
     swayingMaterial(leafTexture(kit, 2, 140), swayClock),
     swayingMaterial(leafTexture(kit, 3, 90), swayClock),
   ];
+  const edgeParts: THREE.Mesh[] = [];
   const card = new THREE.PlaneGeometry(1, 1);
   card.translate(0, 0.5, 0);
   const density = low ? 0.55 : high ? 1.2 : 0.85;
@@ -284,8 +308,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     for (const [ex, ez, ew, ed] of [[cx, b.z0, w + 0.3, 0.3], [cx, b.z1, w + 0.3, 0.3], [b.x0, cz, 0.3, d], [b.x1, cz, 0.3, d]]) {
       const edge = new THREE.Mesh(new THREE.BoxGeometry(ew, 0.4, ed), edgeMat);
       edge.position.set(ex, 0.2, ez);
-      edge.castShadow = edge.receiveShadow = true;
-      scene.add(edge);
+      edgeParts.push(edge);
     }
     const count = Math.floor(w * d * 0.32 * density);
     for (let i = 0; i < count; i += 1) {
@@ -299,7 +322,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
       const x = b.x0 + 1.5 + rand() * (w - 3);
       const z = b.z0 + 1.5 + rand() * (d - 3);
       const height = 3.5 + rand() * 3;
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.22, height, 7), new THREE.MeshStandardMaterial({ color: 0x4a3a2a, roughness: 0.95 }));
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.22, height, 7), barkMat);
       trunk.position.set(x, height / 2, z);
       trunk.rotation.z = (rand() - 0.5) * 0.15;
       trunk.castShadow = true;
@@ -311,6 +334,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
       }
     }
   }
+  scene.add(bake(edgeParts, edgeMat, !low));
   cards.forEach((list, kind) => {
     const mesh = new THREE.InstancedMesh(card, leafMats[kind], list.length);
     list.forEach((m, i) => mesh.setMatrixAt(i, m));
@@ -320,26 +344,37 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   });
 
   // Potting benches with clay pots.
-  const wood = new THREE.MeshStandardMaterial({ color: 0x5a4330, roughness: 0.9 });
-  const clay = new THREE.MeshStandardMaterial({ color: 0x9a5536, roughness: 0.8 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x8a6a4a, roughness: 0.8 });
+  const leafSprout = new THREE.MeshStandardMaterial({ color: 0x4f7a3a, roughness: 0.7 });
+  applySurface(kit, leafSprout, 'leaf');
+  const clay = new THREE.MeshStandardMaterial({ color: 0xb06a48, roughness: 0.8 });
+  applySurface(kit, wood, 'wood');
+  applySurface(kit, clay, 'clay');
+  const woodParts: THREE.Mesh[] = [];
+  const potParts: THREE.Mesh[] = [];
   for (const b of BENCHES) {
     const top = new THREE.Mesh(new THREE.BoxGeometry(b.x1 - b.x0, 0.1, b.z1 - b.z0), wood);
     top.position.set((b.x0 + b.x1) / 2, 0.9, (b.z0 + b.z1) / 2);
-    top.castShadow = top.receiveShadow = true;
-    scene.add(top);
+    woodParts.push(top);
     for (const [lx, lz] of [[b.x0 + 0.1, b.z0 + 0.1], [b.x1 - 0.1, b.z0 + 0.1], [b.x0 + 0.1, b.z1 - 0.1], [b.x1 - 0.1, b.z1 - 0.1]]) {
       const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.9, 0.1), wood);
       leg.position.set(lx, 0.45, lz);
-      scene.add(leg);
+      woodParts.push(leg);
     }
     const pots = Math.floor((b.z1 - b.z0 + b.x1 - b.x0) * 0.8);
     for (let i = 0; i < pots; i += 1) {
       const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.12, 0.3, 10), clay);
       pot.position.set(b.x0 + 0.2 + rand() * (b.x1 - b.x0 - 0.4), 1.1, b.z0 + 0.2 + rand() * (b.z1 - b.z0 - 0.4));
-      pot.castShadow = true;
-      scene.add(pot);
+      potParts.push(pot);
+      // Some pots hold a seedling.
+      if (rand() < 0.6) {
+        const sprout = new THREE.Mesh(new THREE.ConeGeometry(0.12 + rand() * 0.08, 0.25 + rand() * 0.3, 5), barkMat);
+        sprout.position.set(pot.position.x, 1.35, pot.position.z);
+        potParts.push(sprout);
+      }
     }
   }
+  scene.add(bake(woodParts, wood, true), bake(potParts.filter((m) => m.material === clay), clay, true), bake(potParts.filter((m) => m.material === barkMat), leafSprout, true));
 
   // ---- broken glass ------------------------------------------------------
   const shardGeo = new THREE.BufferGeometry();

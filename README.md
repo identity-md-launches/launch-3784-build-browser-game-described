@@ -4,8 +4,8 @@ A Vite + Three.js starting point for the 3D browser games that launch on Tokies.
 A game built on it runs in a sandboxed frame with no network, generates everything
 it shows and plays in the browser, and works on keyboard and mouse, touch and controller.
 
-The game in `src/game` is **Glass House Heist** (stage 2 of 3: depth; see "Stage 2" below). Sneak
-through a vast Victorian glasshouse at night, steal a rare orchid from under its bell jar in the north
+The game in `src/game` is **Glass House Heist** (stage 3 of 3: finish; see "Stage 3" and "Stage 2"
+below). Sneak through a vast Victorian glasshouse on a rainy night, steal a rare orchid from under its bell jar in the north
 house, and climb out through the roof hatch on the east wall. Watchmen walk their rounds with lanterns,
 a searchlight sweeps the fountain dome, and sprinklers and broken glass give you away. Cut the lights
 at the three fuse boxes, hide in the foliage beds and throw seed pods as decoys. Caught three times,
@@ -77,6 +77,28 @@ Read [TEMPLATE_RULES.md](TEMPLATE_RULES.md) first. In short:
 - The game is scored for quality on six lines (world, play, feel, sound,
   presentation, fit) and must reach the bar on every one.
 
+## Stage 3: finish
+
+What stage 3 adds on top of the stage 2 game, without changing its rules:
+
+- **Atmosphere** (`src/game/atmosphere.ts`): rain streaking down outside the glass walls (GPU-animated,
+  one draw call), moths circling every lit lamp that scatter when you cut its fuse, koi in the fountain,
+  slanted moonbeams that dim in heavier rain, and low mist drifting over the flagstones.
+- **Materials** (`src/game/surfaces.ts`): generated grain and bump maps for wood, bark, clay, painted iron,
+  cloth, fur, stone and leaf. Every opaque material that had no texture now has one that suits it; the
+  potting benches gained seedlings in their pots.
+- **Sound** (`src/game/audio.ts`): a rain bed (hiss on the panes, drumming on the vault) that swells with
+  the rain, a sparse music-box line over the pad that quickens in the alarm, and positional effects:
+  watchmen's boots and creaking lanterns, and the hound's panting, placed by distance and panned by bearing.
+  A hatch clang on the climb out.
+- **Effects**: a pod leaves a spark trail; picking pods, lights coming back on and being spotted each have
+  a burst or a flash. The screen-edge tint and the caught, spotted and alarm flashes moved from the HUD
+  canvas into the 3D scene (a screen-space shader), so nothing the game draws lies under or over the kit's
+  own pieces. All flashes are skipped under reduced motion.
+- **Performance**: the static iron frame, bed kerbs, benches and pots are baked into one mesh each.
+- **Words**: the tagline and briefing were rewritten for the finished game (`gameDefinition` in
+  `src/game/index.ts`). The goal marker lifts clear of the thief's head when the goal lies straight ahead.
+
 ## Stage 2: depth
 
 What stage 2 adds to the stage 1 core (sneaking, watchmen, fuse boxes, foliage, seed pods, sprinklers,
@@ -111,6 +133,72 @@ broken glass, searchlight, dawn):
   wired), meters Noticed, In the light, Alarm (level in the label), Breath (only while not full); counters
   Seed pods, Caught, Hound (Out in m:ss, Roaming, On your trail, Barking, After a pod, Resting), Cuttings
   (once you have one) and Dawn in. The goal marker points at the fuse box until the jar is free.
+
+## Validation (Glass House Heist, stage 3)
+
+Run on this machine on the final source and export:
+
+- `npx tsc --noEmit -p .`: passed, no errors.
+- `npm run build`: passed (Vite 5; one CSS asset and one JS asset of 849 kB, 235 kB gzipped). The head
+  tags of `dist/index.html` (title, description, `og:title`, `og:description`, `og:image`, favicon) were
+  restored over the fresh build by a scratch script, then checked present (5 of 5 tags matched). The
+  script tag points at `./assets/...` (relative).
+- Browser (Playwright 1.64, Chromium headless, software WebGL through SwiftShader), the production
+  export served from a `/sub/` subpath, quality set to Low through the kit's Settings screen:
+  - 1280×720, keyboard: Play started a run; W walked the thief, F threw a pod. Screenshot checked: the
+    objective (top left), meters (bottom left), counters (bottom right) and the goal marker and label do not
+    overlap; the label sits above the thief. 371 draw calls and 53,124 triangles a frame (counted by
+    wrapping WebGL draw calls). No horizontal scroll. Page title "Glass House Heist".
+  - 390×844, emulated touch: tapped Play, dragged the move stick. The kit's pause and action buttons
+    (Throw pod, Sneak, Sprint, Use), the meters and the counters along the bottom, and the overlay's goal
+    marker do not overlap; nothing is cut off. Title screen: name, tagline, briefing, the Night choice and
+    Play are all on the first screen (Play at about y 550 to 600 of 844).
+  - 844×390, emulated touch: same; counters in the top row beside the pause button, the action buttons
+    bottom right, meters bottom left, the overlay marker in the free area.
+  - Console: no page errors and no failed requests. Warnings: the browser's autoplay notice from the kit's
+    AudioContext before the first tap.
+  - Software rendering ran at about 5 frames a second, so the 30 frames a second target was not measured
+    here. Mitigations in source: baked static meshes, rain on the GPU, particle, rain, moth and mist counts
+    scaled by `kit.quality`, and the kit's own pixel budget.
+- Headless rules run (scratch, not committed): the real `src/game` bundled with esbuild and stepped at 30
+  updates a second in Chromium with a mock kit (real WebGL renderer, canvases and AudioContext):
+  - Idle player: lost ("Caught red-handed") at 56.5 s on Quiet night (medium quality) and 48.0 s on Full
+    watch (high quality, reduced motion on). Both are under the 120 s limit.
+  - A walking bot on low and medium quality ran 200 s and 157 s with the new footstep, panting, rain and
+    music code firing. `progress` never went down. No page errors in any run. Low quality drew 340 calls
+    and 49,254 triangles.
+- Design probe (`taste.mjs --out test/scratch/taste`): ran and **did not complete**. Its `render` check
+  failed with "page.screenshot: Timeout 30000ms exceeded". It renders the live 3D title scene at the default
+  High quality in software, and a frame does not finish inside its fixed timeout. The same happened at stage 1.
+  None of its other checks ran. The 390 first screen was instead confirmed from this stage's own screenshot.
+- Not performed: frame rate on a real GPU, listening to the mix (the audio graph was exercised but not
+  heard), real touch devices and controllers, a screen reader, native 200% zoom, and measured contrast of
+  the overlay over the live scene.
+
+### Better Interface review (stage 3)
+
+Coverage: the HUD canvas overlay, the kit's screens as the game sets their words and colours, and the
+export's `index.html`. The checks were done on screenshots at 1280×720, 390×844 and 844×390, plus source review.
+
+- Accessibility: checked. The new flashes (spotted, caught, alarm) are all skipped under reduced motion
+  (`src/game/index.ts`, `atmosphere.screen` call in `animate`). Watch and hound state are still shown by
+  glyph and ring fill as well as colour. Positional sound adds a cue and replaces no visual one.
+- Layout: checked on screenshots. Nothing overlaps the kit's pieces in any of the three layouts. Finding
+  (MEDIUM, fixed): the full-screen edge tint and flashes were drawn on the HUD canvas under the kit's
+  pieces (`src/game/overlay.ts:57` at stage 2). They now render in the scene (`src/game/atmosphere.ts`,
+  `SCREEN_FRAGMENT`). Finding (LOW, fixed): the goal label sat on the thief's head when the goal was
+  straight ahead (`src/game/overlay.ts:78`). It now lifts clear; rechecked on the 1280×720 screenshot.
+- Writing: checked. The tagline is one plain line saying what the game is. The briefing gives the
+  situation, the tools and the win and loss conditions in the game's own terms.
+- Typography: checked. There are no new sizes; the overlay still uses 22 px and 13 px. The kit's tracked
+  capitals for the tagline and buttons come from protected CSS (`src/platform/shell.css`) and are recorded,
+  not fixed.
+- Colours: partly checked. New world colours are in DESIGN.md. Overlay label contrast over the live scene
+  was not measured.
+- UI: checked. Every in-play event answers with sound and, where it has a place, particles or light.
+
+Completion: incomplete for the design probe, which could not render in software, and for frame rate on
+real hardware. Build, typecheck, layout screenshots and the rules run completed as stated.
 
 ## Validation (Glass House Heist, stage 2)
 

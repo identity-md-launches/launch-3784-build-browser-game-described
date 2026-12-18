@@ -26,11 +26,11 @@ own overlay on `kit.hud.canvas` (`src/game/overlay.ts`).
 | Chasing watchman | `#ff5a4a` with a `!` |
 | Ring track | `rgba(10, 10, 14, 0.55 to 0.6)` |
 | Hold ring fill | `#c99bff` (the accent) |
-| Screen edge | black, turning red-brown as you are noticed: `rgba(60 × exposure, 8, 10, 0.45 to 0.7)` |
-| Caught flash | `rgba(200, 40, 30, up to 0.35)`, skipped under reduced motion |
+| Screen edge | drawn in the scene, not on the HUD canvas (`src/game/atmosphere.ts`, `SCREEN_FRAGMENT`): black at 0.42 alpha, turning red-brown `vec3(0.24, 0.02, 0.03)` and up to 0.72 alpha as you are noticed |
+| Caught and spotted flash | red `vec3(0.8, 0.12, 0.08)` over the whole view (1 when caught, 0.35 when spotted), in the same scene shader, skipped under reduced motion |
 | Hound on the trail | `#7fe8c8` with a `~` |
 | Hound baying | `#ff9a40` with `!!` |
-| Alarm rising | amber edge pulse `rgba(255, 150, 40, up to 0.4)`, skipped under reduced motion |
+| Alarm rising | amber edge pulse `vec3(1.0, 0.55, 0.12)` up to 0.45 alpha, beating twice, in the same scene shader, skipped under reduced motion |
 
 ### World palette (`src/game/world.ts`, `src/game/textures.ts`, `src/game/index.ts`)
 
@@ -46,8 +46,21 @@ own overlay on `kit.hud.canvas` (`src/game/overlay.ts`).
 | Hound | coat `#3a2c22`, eyes and eye light green `#9cffc0` turning warm as it tracks and bays |
 | Scent trail | green motes, brightness by freshness |
 | Rare cuttings | night jasmine `#fff2c0`, ghost lily `#9fe8ff`, blue vanda `#7f9cff`, moon cactus `#ff8fd0` |
-| Iron | `#1d2622`, metalness 0.75 |
+| Iron | `#1d2622`, metalness 0.75, with the `metal` surface (scratched paint, rust flecks) |
+| Rain (outside the panes) | streaks `vec3(0.55, 0.65, 0.8)`, additive, strength swelling 0.3 to 1 |
+| Moonbeams | `#6f8cc8` additive shafts, 0.02 to 0.18 opacity, dimming in heavier rain |
+| Ground mist | `#5a7090` additive drifting cards at 0.35 opacity |
+| Moths | `#d8c8a8`, emissive `#6a5030` |
+| Koi | `#ff7a30`, `#f2efe6`, `#ff5020`, `#e8d070` |
+| Benches and pots | wood `#8a6a4a`, clay `#b06a48`, palm bark `#6a5440`, seedlings `#4f7a3a` |
 | Glass | `#9fc8c0`, opacity 0.16, grime alpha map |
+
+### Surfaces (`src/game/surfaces.ts`)
+
+Every opaque material without a texture gets a generated near-white detail map and a matching bump map,
+so it keeps its colour and gains grain: `wood`, `bark`, `clay`, `metal`, `cloth`, `fur`, `stone`, `leaf`.
+Benches, palm trunks, pots and seedlings are given theirs by name; the rest are matched by
+`dressScene` from metalness, roughness and hue. Glowing and see-through materials are left alone.
 
 ## Typography
 
@@ -90,17 +103,35 @@ cannot change.
 The overlay keeps an 18 px margin inside `layout.free`. Label plates pad 6 px on each side and are
 19 px tall. Rings are 15 px (watchmen) and 24 px (hold) in radius.
 
+## Atmosphere and sound
+
+- **Weather and life** (`src/game/atmosphere.ts`): rain streaks outside the glass walls (GPU-animated
+  lines, one draw call), moths circling each lit lamp that scatter and sink when its fuse is cut, koi
+  turning in the fountain, slanted moonbeams that breathe as cloud passes, low mist drifting over the
+  flagstones. The foliage sways in a vertex shader, lamps flicker as they come back, the searchlight
+  sweeps, and sprinklers, the fountain and the scent trail emit particles.
+- **Bed** (`src/game/audio.ts`): night air, rain hiss and a soft drumming on the vault that swell with
+  the rain, crickets, drips, a four-voice pad that opens with tension and moves up in the alarm, a sparse
+  music-box line on a minor pentatonic (busier in the alarm), and a heartbeat when you are close to being seen.
+- **Effects that follow play**: every event has a sound and most have particles or light. Watchmen's
+  boots and creaking lanterns, and the hound's panting, are placed by distance and panned by bearing from
+  the camera (`placeSound` and `listen` in `src/game/index.ts`), so you can hear the watch coming from
+  behind a bed.
+
 ## Responsive behaviour
 
 - Everything the overlay draws is clipped to the kit's free rectangle plus the gap in its top row
   (`keepClear` in `src/game/hudroom.ts`), and positions are clamped inside the free rectangle less
   the margin. The layout is read with `kit.hud.layout()` every frame, so it follows the kit between
   `wide`, `upright` and `short` and when the touch buttons appear.
-- If the free area is under 40 px in either direction, the overlay draws only the screen-edge tint.
+- If the free area is under 40 px in either direction, the overlay draws nothing. The screen-edge tint
+  and flashes are part of the 3D scene, so they never sit over or under the kit's pieces on the HUD canvas.
 - On touch, the kit's buttons are named Throw pod, Sneak, Sprint and Use. Movement comes from the
   kit's stick, looking from dragging.
-- Quality: low drops the moon's shadows, foliage shadows and the bloom pass and thins the foliage;
-  high adds watchman lantern shadows and 4× MSAA in the bloom target. Render targets are sized from
+- Quality: low drops the moon's shadows, foliage shadows and the bloom pass, thins the foliage and
+  halves the rain (1,800 streaks), moths (3 a lamp), moonbeams (4) and mist (6); high adds watchman lantern
+  shadows, 4× MSAA in the bloom target, 6,000 rain streaks and 18 mist cards. Static iron, bed kerbs,
+  benches and pots are baked into one mesh each to keep draw calls down. Render targets are sized from
   `renderer.getDrawingBufferSize()`.
-- Reduced motion: no camera shake, no caught flash, no blinking while you recover, and the goal
-  marker does not pulse.
+- Reduced motion: no camera shake, no caught, spotted or alarm flash, no blinking while you recover,
+  and the goal marker does not pulse.

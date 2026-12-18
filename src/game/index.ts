@@ -19,6 +19,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
+import { buildAtmosphere } from './atmosphere';
 import { createSound } from './audio';
 import { animateCuttings, buildCuttings, resetCuttings } from './cuttings';
 import { buildThief } from './figures';
@@ -27,6 +28,7 @@ import { Watch, type Guard, type GuardEvents, type Tuning } from './guards';
 import { FUSES, GLASS, HALF_X, HALF_Z, HATCH, ORCHID, START, ZONE_NAMES, inBed, resolve, type Point } from './layout';
 import { clearOverlay, drawOverlay, type GuardMark } from './overlay';
 import { Particles } from './particles';
+import { dressScene } from './surfaces';
 import { glowTexture } from './textures';
 import { buildWorld, FUSE_SECONDS } from './world';
 
@@ -101,8 +103,14 @@ function setup(kit: Kit): Game {
     decoys.push({ sprite, life: 0 });
   }
   // A soft hand light around the thief so the player can always read the figure.
-  const rim = new THREE.PointLight(0x7aa0ff, 4, 5, 2);
+  const rim = new THREE.PointLight(0x8aaeff, 6.5, 5.5, 2);
   scene.add(rim);
+  const atmosphere = buildAtmosphere(kit, scene, glow);
+  // Every surface that came without a texture gets grain that suits it.
+  dressScene(kit, scene);
+  // Where each watchman's last footfall was, for the sound of the watch walking.
+  const strides = new Map<Guard, { x: number; z: number; walked: number }>();
+  let pantIn = 0;
 
   // ---- the run -------------------------------------------------------------
   const player = new THREE.Vector3(START.x, 0, START.z);
@@ -245,6 +253,7 @@ function setup(kit: Kit): Game {
     spotted(g: Guard) {
       timesSpotted += 1;
       sound.play('spotted');
+      caughtFlash = Math.max(caughtFlash, 0.35);
       raiseAlarm(0.15);
       kit.hud.say(grace > 0 ? 'He is after you.' : 'Spotted! Run, break his line of sight, or hide.', 3);
       // He shouts: anyone close comes running.
@@ -274,6 +283,7 @@ function setup(kit: Kit): Game {
       if (world.fuses[index].off > 0) {
         world.resetFuse(index);
         sound.play('lightsOn');
+        particles.burst(FUSES[index].x, 1.6, FUSES[index].z, 20, 2.5, 0.4, 0.08, 2, 2.2, 1.6);
         kit.hud.say(`The lights in the ${ZONE_NAMES[world.fuses[index].zone].toLowerCase()} are back on.`, 3);
       }
     },
@@ -316,6 +326,7 @@ function setup(kit: Kit): Game {
       m.x += pod.vx * dt;
       m.y += pod.vy * dt;
       m.z += pod.vz * dt;
+      if (Math.random() < 0.7) particles.emit({ x: m.x, y: m.y, z: m.z, vx: 0, vy: 0.2, vz: 0, life: 0.5, size: 0.06, r: 1.2, g: 0.7, b: 0.2 });
       if (Math.abs(m.x) > HALF_X - 0.4) { m.x = Math.sign(m.x) * (HALF_X - 0.4); pod.vx *= -0.3; }
       if (Math.abs(m.z) > HALF_Z - 0.4) { m.z = Math.sign(m.z) * (HALF_Z - 0.4); pod.vz *= -0.3; }
       if (m.y <= 0.1) {
@@ -366,6 +377,40 @@ function setup(kit: Kit): Game {
     camera.lookAt(focus.x, focus.y + 0.5, focus.z);
   };
 
+  /** How loud and where a sound at x, z is for the player: gain by distance, pan by bearing from the camera. */
+  const placeSound = (x: number, z: number, reach: number): { gain: number; pan: number } => {
+    const dx = x - camera.position.x;
+    const dz = z - camera.position.z;
+    const d = Math.max(0.5, Math.hypot(dx, dz));
+    const fall = Math.max(0, 1 - Math.hypot(x - player.x, z - player.z) / reach);
+    return { gain: fall * fall, pan: ((dx * Math.cos(camYaw) - dz * Math.sin(camYaw)) / d) * 0.85 };
+  };
+
+  /** The watch heard walking: boots on the flagstones, lanterns creaking, the hound panting when it is near. */
+  const listen = (dt: number) => {
+    for (const g of watch.guards) {
+      if (!g.active) continue;
+      let st = strides.get(g);
+      if (!st) { st = { x: g.x, z: g.z, walked: 0 }; strides.set(g, st); }
+      const moved = Math.hypot(g.x - st.x, g.z - st.z);
+      st.x = g.x; st.z = g.z;
+      if (moved > 2) { st.walked = 0; continue; }
+      st.walked += moved;
+      if (st.walked > 0.85) {
+        st.walked = 0;
+        const at = placeSound(g.x, g.z, 24);
+        sound.play('guardStep', at.gain * (g.state === 'chase' ? 1 : 0.7), at.pan);
+        if (Math.random() < 0.18) sound.play('creak', at.gain, at.pan);
+      }
+    }
+    pantIn -= dt;
+    if (hound.loose && pantIn <= 0) {
+      pantIn = hound.state === 'track' || hound.state === 'bay' ? 0.38 : 0.6;
+      const at = placeSound(hound.x, hound.z, 16);
+      sound.play('pant', at.gain, at.pan);
+    }
+  };
+
   /** The guards' state as the overlay wants it. */
   const marks = (): GuardMark[] => {
     const list: GuardMark[] = watch.guards.filter((g) => g.active).map((g) => ({ x: g.x, z: g.z, suspicion: g.suspicion, chasing: g.state === 'chase' }));
@@ -401,6 +446,10 @@ function setup(kit: Kit): Game {
       const r = 2 + Math.random() * 10;
       particles.emit({ x: player.x + Math.cos(a) * r, y: 0.4 + Math.random() * 3, z: player.z + Math.sin(a) * r, vx: 0.15, vy: 0.05, vz: 0.1, life: 4, size: 0.06, r: 0.35, g: 0.42, b: 0.35 });
     }
+    atmosphere.update(dt, worldTime, world.lamps);
+    const calm = kit.reducedMotion;
+    const beat = Math.abs(Math.sin(alertFlash * Math.PI * 2));
+    atmosphere.screen(over ? 0 : exposure, calm ? 0 : caughtFlash, calm ? 0 : beat * alertFlash, camera.aspect);
     // The dawn creeps up the sky.
     const dawn = Math.max(0, Math.min(1, (time / dawnAt - 0.55) / 0.45));
     const fog = scene.fog;
@@ -590,6 +639,7 @@ function setup(kit: Kit): Game {
           plant.regrow = 0;
           podsHeld += take;
           sound.play('pickup');
+          particles.burst(plant.x, 1.2, plant.z, 18, 1.6, 0.6, 0.1, 2.2, 1.4, 0.3, 0.4);
           kit.hud.say(`Picked ${take} seed pod${take > 1 ? 's' : ''}. Throw one to draw a watchman away.`, 3);
         }
       }
@@ -691,6 +741,7 @@ function setup(kit: Kit): Game {
             stage = 'climbing';
             climb = 0;
             sound.play('climb');
+            sound.play('hatch');
             player.set(HATCH.x + 0.3, 0, HATCH.z);
             facing = Math.PI / 2;
           }
@@ -786,7 +837,8 @@ function setup(kit: Kit): Game {
       animate(dt, speed, sneaking ? 1 : 0);
       if (hound.state === 'bay') exposure = Math.max(exposure, 0.8);
       else if (hound.state === 'track') exposure = Math.max(exposure, 0.35);
-      sound.update(dt, { tension: exposure, spray, alarm: stage !== 'steal' || alarmLevel >= 3 });
+      sound.update(dt, { tension: exposure, spray, alarm: stage !== 'steal' || alarmLevel >= 3, rain: atmosphere.rain });
+      listen(dt);
 
       // The heads-up display.
       const hud = kit.hud;
@@ -825,7 +877,7 @@ function setup(kit: Kit): Game {
       placeCamera(dt, false, player.y * 0.6);
       animate(dt, 0, 0);
       aim.visible = false;
-      sound.update(dt, { tension: 0, spray: 0, alarm: false });
+      sound.update(dt, { tension: 0, spray: 0, alarm: false, rain: atmosphere.rain });
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
@@ -859,8 +911,8 @@ function setup(kit: Kit): Game {
 
 export const gameDefinition: GameDefinition = {
   title: 'Glass House Heist',
-  tagline: 'Steal a rare orchid from a guarded glasshouse at night',
-  briefing: 'A rare orchid sits under a bell jar in the north house of a vast glasshouse. The night watch walks its rounds with lanterns. Cut the lights, hide in the foliage, throw seed pods as decoys, and climb out through the roof hatch before dawn.',
+  tagline: 'Steal a rare orchid from a guarded glasshouse on a rainy night',
+  briefing: 'Rain on the glass, lanterns on their rounds, and a rare orchid under a bell jar in the north house. Cut the lights, hide in the foliage and throw seed pods to pull the watch and the hound away. Take the orchid and climb out through the roof hatch before dawn; caught three times and the night is lost.',
   theme: { accent: '#c99bff', ink: '#eef2ea', surface: '#0b1214' },
   actions: { primary: 'Throw pod', secondary: 'Sneak', dash: 'Sprint', use: 'Use' },
   options: [

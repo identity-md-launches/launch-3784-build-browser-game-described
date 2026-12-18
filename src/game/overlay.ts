@@ -1,10 +1,9 @@
 // What is drawn over the view on the kit's HUD canvas: a mark over each
 // watchman who is suspicious (a filling "?" or a red "!"), arrows at the edge
-// for those behind you, a marker for where to go next, the ring that fills
-// while you work a fuse box, lift the bell jar or climb, and the dark edges of
-// the screen that close in when you are exposed.
+// for those behind you, a marker for where to go next, and the ring that fills
+// while you work a fuse box, lift the bell jar or climb.
 //
-// Everything except the full-screen tint keeps inside the room the kit's own
+// Everything keeps inside the room the kit's own
 // heads-up display leaves (hudroom.ts), in all three of the kit's layouts.
 import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
@@ -54,25 +53,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
 
-  // The edges of the view darken as you are seen, and flash cold when caught.
-  const corner = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.hypot(w, h) * 0.56);
-  corner.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  corner.addColorStop(1, `rgba(${Math.round(60 * s.exposure)}, 8, 10, ${(0.45 + s.exposure * 0.25).toFixed(3)})`);
-  ctx.fillStyle = corner;
-  ctx.fillRect(0, 0, w, h);
-  if (s.caught > 0.01 && !s.reducedMotion) {
-    ctx.fillStyle = `rgba(200, 40, 30, ${(s.caught * 0.35).toFixed(3)})`;
-    ctx.fillRect(0, 0, w, h);
-  }
-  if (s.alert > 0.01 && !s.reducedMotion) {
-    // The house alarm rising: an amber pulse at the edges, twice.
-    const beat = Math.abs(Math.sin(s.alert * Math.PI * 2));
-    const edge = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.56);
-    edge.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    edge.addColorStop(1, `rgba(255, 150, 40, ${(beat * s.alert * 0.4).toFixed(3)})`);
-    ctx.fillStyle = edge;
-    ctx.fillRect(0, 0, w, h);
-  }
+  // The darkening screen edge and the caught and alarm flashes are drawn in the scene
+  // (atmosphere.ts), so nothing here ever lies over or under the kit's own display.
 
   const free = layout.free;
   const margin = 18;
@@ -93,6 +75,9 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
     let gx = g.sx;
     let gy = g.sy;
     if (g.behind) { gx = w - gx; gy = bottom; }
+    // Never on the thief: when the goal lines up behind the figure, lift the marker clear of its head.
+    const head = project(s.camera, s.playerX, 2.1, s.playerZ, w, h);
+    if (!g.behind && Math.abs(gx - head.sx) < 70 && gy > head.sy - 70 && gy < head.sy + 120) gy = head.sy - 70;
     gx = Math.max(left + 10, Math.min(right - 10, gx));
     gy = Math.max(top + 10, Math.min(bottom - 26, gy));
     const pulse = s.reducedMotion ? 1 : 0.85 + Math.sin(s.time * 3) * 0.15;

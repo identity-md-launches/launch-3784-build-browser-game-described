@@ -7,7 +7,8 @@ import type { Kit } from '../platform/kit/types';
 export type SoundName =
   | 'step' | 'crunch' | 'splash' | 'rustle' | 'throw' | 'pop' | 'pickup' | 'empty' | 'fuse' | 'lightsOn'
   | 'huh' | 'spotted' | 'caught' | 'orchid' | 'alarm' | 'searchlight' | 'climb' | 'win' | 'lose'
-  | 'bark' | 'howl' | 'whine' | 'snip' | 'wash' | 'bell' | 'locked';
+  | 'bark' | 'howl' | 'whine' | 'snip' | 'wash' | 'bell' | 'locked'
+  | 'guardStep' | 'pant' | 'creak' | 'hatch';
 
 export interface SoundState {
   /** 0 to 1: how close a watchman is to seeing you. */
@@ -16,11 +17,14 @@ export interface SoundState {
   spray: number;
   /** True once the orchid is taken: the pad moves up and quickens. */
   alarm: boolean;
+  /** 0 to 1: how hard the rain drums on the glass. */
+  rain: number;
 }
 
 export interface Sound {
   update(dt: number, state: SoundState): void;
-  play(name: SoundName): void;
+  /** One effect. `gain` scales it (0 to 1, for distance); `pan` places it left (-1) to right (1). */
+  play(name: SoundName, gain?: number, pan?: number): void;
 }
 
 const A = 110;
@@ -110,7 +114,29 @@ export function createSound(kit: Kit): Sound {
   throbOsc.connect(throb).connect(dry);
   throbOsc.start();
 
+  // ---- rain on the glass ---------------------------------------------------
+  // A fine hiss of drops on the panes and a soft drumming on the vault.
+  const rainHiss = ctx.createBiquadFilter();
+  rainHiss.type = 'bandpass';
+  rainHiss.frequency.value = 5200;
+  rainHiss.Q.value = 0.35;
+  const rainDrum = ctx.createBiquadFilter();
+  rainDrum.type = 'lowpass';
+  rainDrum.frequency.value = 420;
+  const rainGain = ctx.createGain();
+  rainGain.gain.value = 0;
+  const drumGain = ctx.createGain();
+  drumGain.gain.value = 0;
+  const rainSource = noise(true);
+  rainSource.connect(rainHiss).connect(rainGain).connect(dry);
+  rainSource.connect(rainDrum).connect(drumGain).connect(dry);
+  drumGain.connect(send);
+  rainSource.start();
+
   // ---- one-shots ---------------------------------------------------------
+  // Each effect plays into a bus of its own, so it can be quietened for distance and panned.
+  let bus: AudioNode = dry;
+  let busSend: AudioNode = send;
   const env = (gain: GainNode, at: number, attack: number, peak: number, decay: number) => {
     gain.gain.setValueAtTime(0.0001, at);
     gain.gain.exponentialRampToValueAtTime(peak, at + attack);
@@ -123,8 +149,8 @@ export function createSound(kit: Kit): Sound {
     if (to !== freq) o.frequency.exponentialRampToValueAtTime(to, at + attack + decay);
     const g = ctx.createGain();
     env(g, at, attack, peak, decay);
-    o.connect(g).connect(dry);
-    if (wetMix > 0) { const s = ctx.createGain(); s.gain.value = wetMix; g.connect(s).connect(send); }
+    o.connect(g).connect(bus);
+    if (wetMix > 0) { const s = ctx.createGain(); s.gain.value = wetMix; g.connect(s).connect(busSend); }
     o.start(at);
     o.stop(at + attack + decay + 0.05);
   };
@@ -137,14 +163,35 @@ export function createSound(kit: Kit): Sound {
     f.Q.value = q;
     const g = ctx.createGain();
     env(g, at, attack, peak, decay);
-    n.connect(f).connect(g).connect(dry);
-    if (wetMix > 0) { const s = ctx.createGain(); s.gain.value = wetMix; g.connect(s).connect(send); }
+    n.connect(f).connect(g).connect(bus);
+    if (wetMix > 0) { const s = ctx.createGain(); s.gain.value = wetMix; g.connect(s).connect(busSend); }
     n.start(at, Math.random() * 1.5);
     n.stop(at + attack + decay + 0.05);
   };
 
-  const play = (name: SoundName) => {
+  const play = (name: SoundName, gain = 1, pan = 0) => {
+    if (gain < 0.01) return;
     const t = ctx.currentTime + 0.005;
+    if (gain < 0.999 || pan !== 0) {
+      const g = ctx.createGain();
+      g.gain.value = gain;
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      g.connect(p).connect(dry);
+      const sg = ctx.createGain();
+      sg.gain.value = gain;
+      sg.connect(send);
+      bus = g;
+      busSend = sg;
+      // Let the bus go once the longest effect is over.
+      setTimeout(() => { g.disconnect(); sg.disconnect(); p.disconnect(); }, 4000);
+    } else { bus = dry; busSend = send; }
+    voice(name, t);
+    bus = dry;
+    busSend = send;
+  };
+
+  const voice = (name: SoundName, t: number) => {
     switch (name) {
       case 'step':
         burst('lowpass', 500 + Math.random() * 200, 1, t, 0.005, 0.05, 0.07, 500, 0.05);
@@ -247,6 +294,24 @@ export function createSound(kit: Kit): Sound {
         tone('square', 220, 220, t, 0.003, 0.05, 0.08, 0);
         tone('square', 165, 165, t + 0.1, 0.003, 0.05, 0.14, 0);
         break;
+      case 'guardStep':
+        // A heavy boot on stone, and the creak of leather.
+        burst('lowpass', 260 + Math.random() * 80, 1.2, t, 0.004, 0.22, 0.11, 140, 0.25);
+        burst('bandpass', 1400, 2, t + 0.01, 0.002, 0.03, 0.05, 1400, 0.1);
+        break;
+      case 'pant':
+        burst('bandpass', 900 + Math.random() * 200, 1.5, t, 0.03, 0.08, 0.12, 600, 0.1);
+        burst('bandpass', 700, 1.5, t + 0.2, 0.03, 0.06, 0.12, 500, 0.1);
+        break;
+      case 'creak':
+        // The lantern swinging on its bail.
+        tone('sawtooth', 640 + Math.random() * 120, 560, t, 0.05, 0.015, 0.25, 0.4);
+        break;
+      case 'hatch':
+        tone('square', 90, 60, t, 0.005, 0.1, 0.3, 0.5);
+        burst('lowpass', 1800, 1, t, 0.002, 0.3, 0.4, 300, 0.6);
+        [0, 7, 12].forEach((n, i) => tone('triangle', note(12 + n), note(12 + n), t + 0.15 + i * 0.1, 0.01, 0.06, 1, 0.7));
+        break;
       case 'win':
         [0, 7, 12, 16, 19, 24].forEach((n, i) => tone('triangle', note(12 + n), note(12 + n), t + i * 0.12, 0.01, 0.09, 1.6, 0.7));
         break;
@@ -263,6 +328,10 @@ export function createSound(kit: Kit): Sound {
   let dripIn = 0;
   let beatIn = 0;
   let tension = 0;
+  let pluckIn = 3;
+  // A slow music-box line over the pad: a few notes of a minor pentatonic, sparse when calm, busier in the alarm.
+  const SCALE = [0, 3, 5, 7, 10, 12, 15, 17];
+  let step = 0;
 
   return {
     play,
@@ -280,6 +349,18 @@ export function createSound(kit: Kit): Sound {
       pad.gain.setTargetAtTime(0.045 + tension * 0.03, now, 0.3);
       throb.gain.setTargetAtTime(tension * 0.09 * (0.5 + 0.5 * Math.sin(now * 9)), now, 0.03);
       hiss.gain.setTargetAtTime(state.spray * 0.09, now, 0.15);
+      rainGain.gain.setTargetAtTime(0.012 + state.rain * 0.035, now, 0.8);
+      drumGain.gain.setTargetAtTime(0.02 + state.rain * 0.05, now, 0.8);
+      pluckIn -= dt;
+      if (pluckIn <= 0) {
+        pluckIn = state.alarm ? 0.55 : 1.4 + Math.random() * 1.2;
+        if (Math.random() < (state.alarm ? 0.8 : 0.65)) {
+          step = Math.max(0, Math.min(SCALE.length - 1, step + Math.floor(Math.random() * 5) - 2));
+          const n = 24 + SCALE[step] + CHORDS[chord][0] + (state.alarm ? 2 : 0);
+          tone('triangle', note(n), note(n), now, 0.004, 0.035 * (1 - tension * 0.5), 1.6, 0.9);
+          tone('sine', note(n + 12), note(n + 12), now, 0.003, 0.012, 0.6, 0.9);
+        }
+      }
       // Crickets outside: short trills of a high tone.
       cricketIn -= dt;
       if (cricketIn <= 0) {
