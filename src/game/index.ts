@@ -18,6 +18,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { buildAtmosphere } from './atmosphere';
 import { createSound } from './audio';
@@ -220,6 +221,9 @@ function setup(kit: Kit): Game {
     },
   };
 
+  /** The hound's events on the title and end screens: it keeps moving, but nothing it does reaches the player. */
+  const quietHound: HoundEvents = { bark() {}, found() {}, lost() {} };
+
   const useWord = (input: InputState): string => (input.device === 'touch' ? 'Hold Use' : input.device === 'gamepad' ? 'Hold X' : 'Hold E');
 
   const respawn = () => {
@@ -287,6 +291,14 @@ function setup(kit: Kit): Game {
         kit.hud.say(`The lights in the ${ZONE_NAMES[world.fuses[index].zone].toLowerCase()} are back on.`, 3);
       }
     },
+  };
+
+  /** The watch's events on the end screen: a light put right comes back on, but nothing is said or sounded. */
+  const quietWatch: GuardEvents = {
+    spotted() {},
+    suspicious() {},
+    caught() {},
+    fixed(index: number) { if (world.fuses[index].off > 0) world.resetFuse(index); },
   };
 
   const noise = (x: number, z: number, radius: number) => watch.hear(x, z, radius, events);
@@ -363,18 +375,26 @@ function setup(kit: Kit): Game {
   const placeCamera = (dt: number, snap: boolean, lift = 0) => {
     const target = new THREE.Vector3(player.x, 1.4 + lift, player.z);
     if (snap) focus.copy(target); else focus.lerp(target, 1 - Math.exp(-dt * 10));
-    const distance = 6.4;
-    const flat = Math.cos(camPitch) * distance;
-    camera.position.set(focus.x + Math.sin(camYaw) * flat, focus.y + Math.sin(camPitch) * distance, focus.z + Math.cos(camYaw) * flat);
-    camera.position.x = Math.max(-HALF_X + 0.6, Math.min(HALF_X - 0.6, camera.position.x));
-    camera.position.z = Math.max(-HALF_Z + 0.6, Math.min(HALF_Z - 0.6, camera.position.z));
-    camera.position.y = Math.max(0.6, camera.position.y);
+    // On an upright phone the view is narrow: a longer, slightly higher boom keeps the thief in the
+    // lower third and shows the path ahead.
+    const upright = camera.aspect < 1;
+    const distance = upright ? 8.5 : 6.4;
+    const pitch = camPitch + (upright ? 0.08 : 0);
+    const flat = Math.cos(pitch) * distance;
+    const wantX = focus.x + Math.sin(camYaw) * flat;
+    const wantZ = focus.z + Math.cos(camYaw) * flat;
+    const x = Math.max(-HALF_X + 0.6, Math.min(HALF_X - 0.6, wantX));
+    const z = Math.max(-HALF_Z + 0.6, Math.min(HALF_Z - 0.6, wantZ));
+    // Against the glass the boom cannot reach back: rise by what it loses, so the camera looks down
+    // over the thief instead of closing in on it.
+    const lost = Math.hypot(wantX - x, wantZ - z);
+    camera.position.set(x, Math.max(0.6, focus.y + Math.sin(pitch) * distance + lost * 0.6), z);
     if (shake > 0.001) {
       camera.position.x += (Math.random() - 0.5) * shake;
       camera.position.y += (Math.random() - 0.5) * shake;
       shake *= Math.max(0, 1 - dt * 6);
     }
-    camera.lookAt(focus.x, focus.y + 0.5, focus.z);
+    camera.lookAt(focus.x, focus.y + (upright ? 1.1 : 0.5), focus.z);
   };
 
   /** How loud and where a sound at x, z is for the player: gain by distance, pan by bearing from the camera. */
@@ -457,6 +477,20 @@ function setup(kit: Kit): Game {
   };
 
   // ---- drawing, with a soft glow on everything bright ----------------------
+  // A glint on wet glass under a lamp can be brighter than a half-float pixel holds. One such pixel
+  // (infinite, or not a number) would be spread across the whole screen by the glow's widest blur and
+  // wash the view out white. This pass caps every pixel and drops any that are not a number before the glow.
+  const tame = new ShaderPass({
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+void main() {
+  vec4 c = texture2D(tDiffuse, vUv);
+  vec3 rgb = clamp(c.rgb, 0.0, 24.0);
+  if (any(isnan(c.rgb))) rgb = vec3(0.0);
+  gl_FragColor = vec4(rgb, clamp(c.a, 0.0, 1.0));
+}`,
+  });
   let composer: EffectComposer | null = null;
   const sized = new THREE.Vector2();
   let composedAt = '';
@@ -467,6 +501,7 @@ function setup(kit: Kit): Game {
       const target = new THREE.WebGLRenderTarget(sized.x, sized.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 });
       composer = new EffectComposer(renderer, target);
       composer.addPass(new RenderPass(scene, camera));
+      composer.addPass(tame);
       composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.55, 0.6, 0.92));
       composer.addPass(new OutputPass());
     }
@@ -871,8 +906,9 @@ function setup(kit: Kit): Game {
       if (!(over && progress >= 1)) camYaw += dt * (started ? 0.1 : 0.06);
       caughtFlash = Math.max(0, caughtFlash - dt);
       velocity.set(0, 0, 0);
-      watch.update(dt, worldTime, { x: player.x, z: player.z, visibility: 0, catchable: false }, tuning, events);
-      hound.update(dt, worldTime, player.x, player.z, false, houndTuning, houndEvents);
+      watch.update(dt, worldTime, { x: player.x, z: player.z, visibility: 0, catchable: false }, tuning, over ? quietWatch : events);
+      // After a run has ended the hound is not heard from: no bark, notice or alarm over the end screen.
+      hound.update(dt, worldTime, player.x, player.z, false, houndTuning, quietHound);
       alertFlash = Math.max(0, alertFlash - dt);
       placeCamera(dt, false, player.y * 0.6);
       animate(dt, 0, 0);
@@ -911,7 +947,7 @@ function setup(kit: Kit): Game {
 
 export const gameDefinition: GameDefinition = {
   title: 'Glass House Heist',
-  tagline: 'Steal a rare orchid from a guarded glasshouse on a rainy night',
+  tagline: 'Take the orchid. Leave by the roof.',
   briefing: 'Rain on the glass, lanterns on their rounds, and a rare orchid under a bell jar in the north house. Cut the lights, hide in the foliage and throw seed pods to pull the watch and the hound away. Take the orchid and climb out through the roof hatch before dawn; caught three times and the night is lost.',
   theme: { accent: '#c99bff', ink: '#eef2ea', surface: '#0b1214' },
   actions: { primary: 'Throw pod', secondary: 'Sneak', dash: 'Sprint', use: 'Use' },

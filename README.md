@@ -134,6 +134,39 @@ broken glass, searchlight, dawn):
   Seed pods, Caught, Hound (Out in m:ss, Roaming, On your trail, Barking, After a pod, Resting), Cuttings
   (once you have one) and Dawn in. The goal marker points at the fuse box until the jar is free.
 
+## Revision (stage 3, reviewer findings)
+
+Changes, all in `src/game`:
+- White wash at the start (844×390, 1280×720): not reproduced on this machine. Playwright Chromium headless
+  with SwiftShader, the export served by `vite preview`, Play pressed after 3 s and a screenshot 5 s later,
+  showed the path, the lit pot, the dome and the searchlight at 844×390 on High quality before the change. The likely cause
+  is one pixel brighter than half-float can hold (a glint on the glossy broken glass, roughness 0.02, under a
+  lamp of power 70) or a NaN, which the bloom's widest blur spreads across the frame. That depends on the GPU.
+  Fixed defensively: a pass after the scene render caps colour at 24 and zeroes NaN pixels before the bloom.
+  The start moved from z 42.5 to z 40.5. The wall clamp no longer pulls the camera in: it lifts the camera
+  by 0.6 of the length it loses.
+- Upright phone camera: boom 8.5 m (was 6.4), pitch +0.08 rad, aimed 0.6 m higher.
+- End screen: `idle()` now gives the hound and the watch quiet events after a run ends. There is no bark,
+  no notice and no alarm, and a light a watchman repairs just comes back on.
+- Tagline: "Take the orchid. Leave by the roof." The briefing is unchanged.
+
+Checks run for this revision:
+- `npx tsc --noEmit -p .`: passed. `npm run build`: passed. The head tags in `dist/index.html` were
+  restored and checked (5 of 5).
+- Browser (Playwright Chromium headless shell 1255, SwiftShader, needed system libraries unpacked into
+  /tmp), after the change, Medium quality (bloom on, new pass in the chain):
+  - 844×390, mouse: Play pressed, screenshot 5 s later. The scene is fully drawn: the path, the pot, the
+    beds either side, the dome and the searchlight. The thief takes up about 30% of the height. No white wash.
+  - 390×844, touch emulated: the thief runs from about y 475 to y 600, roughly 15% of the height (it was about 34%).
+    The path is visible up to the approaching watchman and the sprinkler mist. The touch buttons barely touch the figure.
+  - 1280×720: not re-shot. Three software browsers in parallel timed out, and a single run takes about
+    7 minutes here.
+  - No page errors. The only warnings were the browser's autoplay notice for the AudioContext.
+- Not performed: a GPU run (the original white wash was reported on software WebGL and could not be
+  triggered here), the design probe `taste.mjs` (software rendering cannot draw a frame within its
+  30 s screenshot timeout, as in earlier rounds), and checking the end-screen hound fix in a browser.
+  That fix was checked by reading the code: `idle()` passes `quietHound`, whose events do nothing.
+
 ## Validation (Glass House Heist, stage 3)
 
 Run on this machine on the final source and export:

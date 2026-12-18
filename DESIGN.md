@@ -133,5 +133,11 @@ The overlay keeps an 18 px margin inside `layout.free`. Label plates pad 6 px on
   shadows, 4× MSAA in the bloom target, 6,000 rain streaks and 18 mist cards. Static iron, bed kerbs,
   benches and pots are baked into one mesh each to keep draw calls down. Render targets are sized from
   `renderer.getDrawingBufferSize()`.
+- Camera: a chase boom of 6.4 m in a wide or landscape view and 8.5 m, pitched 0.08 rad higher and
+  aimed 0.6 m higher, on an upright phone (`camera.aspect < 1`), so the thief sits low in the frame with
+  the path ahead visible. Against the glass the boom is not shortened: the camera rises by 0.6 of
+  what the wall takes off it (`placeCamera` in `src/game/index.ts`). The run starts at z 40.5.
+- Glow: before the bloom, a pass caps every pixel at 24 and drops any that are not a number, so a single
+  over-bright glint cannot be spread across the screen by the bloom's widest blur.
 - Reduced motion: no camera shake, no caught, spotted or alarm flash, no blinking while you recover,
   and the goal marker does not pulse.

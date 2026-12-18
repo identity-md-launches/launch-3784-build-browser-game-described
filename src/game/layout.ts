@@ -14,7 +14,7 @@ export const ROOF_RISE = 8;
 export interface Rect { x0: number; x1: number; z0: number; z1: number }
 export interface Point { x: number; z: number }
 
-export const START: Point = { x: 0, z: 42.5 };
+export const START: Point = { x: 0, z: 40.5 };
 export const ORCHID: Point = { x: 0, z: -40 };
 export const HATCH: Point = { x: 26.4, z: -8 };
 
