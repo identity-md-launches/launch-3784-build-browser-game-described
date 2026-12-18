@@ -20,7 +20,9 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { createSound } from './audio';
+import { animateCuttings, buildCuttings, resetCuttings } from './cuttings';
 import { buildThief } from './figures';
+import { Hound, type HoundEvents, type HoundState, type HoundTuning } from './hound';
 import { Watch, type Guard, type GuardEvents, type Tuning } from './guards';
 import { FUSES, GLASS, HALF_X, HALF_Z, HATCH, ORCHID, START, ZONE_NAMES, inBed, resolve, type Point } from './layout';
 import { clearOverlay, drawOverlay, type GuardMark } from './overlay';
@@ -40,7 +42,15 @@ const CATCHES_ALLOWED = 3;
 const FUSE_HOLD = 1.2;
 const ORCHID_HOLD = 2;
 const CLIMB_HOLD = 1.4;
+const CUTTING_HOLD = 0.9;
 const HIDEOUT: Point = { x: -14.5, z: -24.5 };
+/** The fuse box that powers the orchid house, and the alarm wire on the bell jar. */
+const NORTH_FUSE = 2;
+/** The house alarm: how roused the watch is. Each level makes them quicker and keener. */
+const ALARM_NAMES = ['Calm', 'Uneasy', 'Roused', 'Lockdown'];
+const ALARM_STEPS = [0.25, 0.55, 0.85];
+const ORCHID_ALARM_FLOOR = 0.56;
+const HOUND_WORDS: Record<HoundState, string> = { kennel: 'Chained', roam: 'Roaming', track: 'On your trail', bay: 'Barking', worry: 'After a pod', settle: 'Resting' };
 
 interface Pod { mesh: THREE.Mesh; vx: number; vy: number; vz: number; live: boolean }
 interface Decoy { sprite: THREE.Sprite; life: number }
@@ -64,6 +74,8 @@ function setup(kit: Kit): Game {
   thief.group.traverse((o) => { o.castShadow = true; });
   scene.add(thief.group);
   const glow = glowTexture(kit);
+  const hound = new Hound(scene);
+  const cuttings = buildCuttings(scene, glow);
 
   // The ring on the floor where a thrown pod will land.
   const aimMat = new THREE.MeshBasicMaterial({ color: 0xffc35a, transparent: true, opacity: 0.6, depthWrite: false, blending: THREE.AdditiveBlending });
@@ -138,6 +150,67 @@ function setup(kit: Kit): Game {
   let started = false;
   let checkpoint: Point = START;
   const pendingFix: Array<{ index: number; in: number }> = [];
+  // Depth: the house alarm, the hound and the cuttings.
+  let alarm = 0;
+  let alarmLevel = 0;
+  let alertFlash = 0;
+  let houndAt = 80;
+  let houndTuning: HoundTuning = { track: 3.9, nose: 3.6 };
+  let houndDecoyed = 0;
+  let barks = 0;
+  let houndSaidIn = 0;
+  let soaked = 0;
+  let cuttingsTaken = 0;
+  let hintAt = 0;
+
+  /** The watch's tuning with the house alarm on top: a roused watch walks faster and sees sooner. */
+  const roused = (): Tuning => ({
+    walk: tuning.walk * (1 + alarm * 0.22),
+    run: tuning.run * (1 + alarm * 0.1),
+    sight: tuning.sight * (1 + alarm * 0.15),
+    keen: tuning.keen * (1 + alarm * 0.6),
+  });
+
+  const levelOf = (a: number): number => (a >= ALARM_STEPS[2] ? 3 : a >= ALARM_STEPS[1] ? 2 : a >= ALARM_STEPS[0] ? 1 : 0);
+
+  const raiseAlarm = (amount: number) => {
+    if (over) return;
+    alarm = Math.min(1, alarm + amount * (hard ? 1.3 : 1));
+    const level = levelOf(alarm);
+    if (level <= alarmLevel) return;
+    alarmLevel = level;
+    alertFlash = 1;
+    sound.play('bell');
+    if (level === 1) kit.hud.say('The watch is uneasy. They walk quicker now, and look harder.', 3.5);
+    else if (level === 2) {
+      const fourth = watch.guards[3];
+      if (!fourth.active) watch.setActive(fourth, true);
+      kit.hud.say(hound.loose ? 'The watch is roused. A fourth watchman takes the cross walk.' : 'The watch is roused. The hound is let loose, and a fourth watchman takes the cross walk.', 4.5);
+      if (!hound.loose) { hound.release(); sound.play('howl'); }
+    } else kit.hud.say('Lockdown! The whole watch is hunting. Lights cut now come back fast.', 4.5);
+  };
+
+  const houndEvents: HoundEvents = {
+    bark(x: number, z: number) {
+      barks += 1;
+      sound.play('bark');
+      if (!kit.reducedMotion) shake = Math.max(shake, 0.08);
+      particles.burst(x + Math.sin(hound.facing) * 0.7, 0.85, z + Math.cos(hound.facing) * 0.7, 10, 1.4, 0.2, 0.08, 0.9, 0.9, 0.95);
+      raiseAlarm(0.025);
+      watch.hear(x, z, 18, events);
+      if (houndSaidIn <= 0) {
+        houndSaidIn = 6;
+        kit.hud.say('The hound has found you, and every bark brings the watch. Throw a pod to pull it off, or soak your trail in a sprinkler.', 4.5);
+      }
+    },
+    found() {
+      sound.play('whine');
+      if (houndSaidIn <= 0) { houndSaidIn = 6; kit.hud.say('The hound has your scent. Water washes it off; a pod pulls it away.', 3.5); }
+    },
+    lost() {
+      if (houndSaidIn <= 0) { houndSaidIn = 4; kit.hud.say('The hound has lost your trail.', 2.5); }
+    },
+  };
 
   const useWord = (input: InputState): string => (input.device === 'touch' ? 'Hold Use' : input.device === 'gamepad' ? 'Hold X' : 'Hold E');
 
@@ -157,9 +230,10 @@ function setup(kit: Kit): Game {
     const results = [
       { label: 'Time inside', value: clock(time) },
       { label: 'Times caught', value: `${catches} of ${CATCHES_ALLOWED}` },
+      { label: 'Rare cuttings', value: `${cuttingsTaken} of ${cuttings.length}` },
       { label: 'Times spotted', value: String(timesSpotted) },
       { label: 'Lights cut', value: String(fusesCut) },
-      { label: 'Guards decoyed', value: String(decoyed) },
+      { label: 'Decoyed', value: `${decoyed} watch, hound ${houndDecoyed}` },
     ];
     const slot = hard ? 'bestFullWatch' : 'best';
     kit.store.set(slot, Math.max(Math.floor(score), Number(kit.store.get(slot)) || 0));
@@ -171,6 +245,7 @@ function setup(kit: Kit): Game {
     spotted(g: Guard) {
       timesSpotted += 1;
       sound.play('spotted');
+      raiseAlarm(0.15);
       kit.hud.say(grace > 0 ? 'He is after you.' : 'Spotted! Run, break his line of sight, or hide.', 3);
       // He shouts: anyone close comes running.
       watch.hear(g.x, g.z, 16, events);
@@ -189,7 +264,9 @@ function setup(kit: Kit): Game {
           : 'The night watch caught you a third time, orchid and all, short of the roof hatch.');
         return;
       }
+      raiseAlarm(0.06);
       watch.calm();
+      hound.calm();
       respawn();
       kit.hud.say(`Caught! You twisted free and fled back to ${checkpoint === START ? 'the south door' : 'the ferns in the orchid house'}. ${CATCHES_ALLOWED - catches} more and it is over.`, 5);
     },
@@ -255,6 +332,13 @@ function setup(kit: Kit): Game {
           score += drawn * 40;
           kit.hud.say(drawn > 1 ? `${drawn} watchmen go to see what that was.` : 'A watchman goes to see what that was.', 2.5);
         }
+        const chased = hound.state === 'track' || hound.state === 'bay';
+        if (hound.pod(m.x, m.z)) {
+          houndDecoyed += 1;
+          score += chased ? 120 : 30;
+          sound.play('whine');
+          if (chased) { houndSaidIn = 5; kit.hud.say('The hound bounds off after the pod. It will worry at it a good while.', 3); }
+        }
       }
     }
     for (const d of decoys) {
@@ -283,9 +367,13 @@ function setup(kit: Kit): Game {
   };
 
   /** The guards' state as the overlay wants it. */
-  const marks = (): GuardMark[] => watch.guards.filter((g) => g.active).map((g) => ({ x: g.x, z: g.z, suspicion: g.suspicion, chasing: g.state === 'chase' }));
+  const marks = (): GuardMark[] => {
+    const list: GuardMark[] = watch.guards.filter((g) => g.active).map((g) => ({ x: g.x, z: g.z, suspicion: g.suspicion, chasing: g.state === 'chase' }));
+    if (hound.state === 'track' || hound.state === 'bay') list.push({ x: hound.x, z: hound.z, suspicion: 1, chasing: hound.state === 'bay', hound: true });
+    return list;
+  };
 
-  const pressure = (): number => Math.min(1, (stage === 'steal' ? 0 : 0.5) + time / dawnAt * 0.5);
+  const pressure = (): number => Math.min(1, Math.max((stage === 'steal' ? 0 : 0.5) + time / dawnAt * 0.5, alarm * 0.85));
 
   /** Everything that moves whether or not a run is being played. */
   const animate = (dt: number, speed: number, crouch: number) => {
@@ -296,7 +384,15 @@ function setup(kit: Kit): Game {
     thief.group.visible = !(grace > 0 && !over && !kit.reducedMotion && Math.floor(worldTime * 12) % 2 === 0);
     rim.position.set(player.x, player.y + 2.2, player.z);
     world.update(dt, worldTime, pressure(), particles, camera);
+    animateCuttings(cuttings, dt, worldTime);
     updatePods(dt);
+    // Once the hound is out, the thief's own trail shows as faint green motes, brightest where fresh.
+    const trail = hound.scent.points;
+    if (hound.loose && trail.length > 0 && Math.random() < dt * 14) {
+      const sp = trail[Math.floor(Math.random() * trail.length)];
+      const fresh = 1 - sp.age / hound.scent.life;
+      particles.emit({ x: sp.x + (Math.random() - 0.5) * 0.4, y: 0.15, z: sp.z + (Math.random() - 0.5) * 0.4, vx: 0, vy: 0.25, vz: 0, life: 1.6, size: 0.07, r: 0.25 * fresh, g: 0.75 * fresh, b: 0.45 * fresh });
+    }
     kit.renderer.getDrawingBufferSize(viewSize);
     particles.update(dt, viewSize.y, camera.fov);
     // Motes drifting in the warm air.
@@ -340,6 +436,13 @@ function setup(kit: Kit): Game {
       hard = options.difficulty === 'watch';
       tuning = hard ? { walk: 2.0, run: 4.9, sight: 15, keen: 1.6 } : { walk: 1.7, run: 4.4, sight: 13, keen: 1.15 };
       dawnAt = hard ? 390 : 480;
+      houndAt = hard ? 45 : 80;
+      houndTuning = hard ? { track: 4.4, nose: 4.4 } : { track: 3.9, nose: 3.6 };
+      hound.reset();
+      hound.scent.life = hard ? 60 : 40;
+      resetCuttings(cuttings);
+      alarm = 0; alarmLevel = 0; alertFlash = 0; houndDecoyed = 0; barks = 0; houndSaidIn = 0; soaked = 0; cuttingsTaken = 0;
+      hintAt = 0;
       stage = 'steal';
       checkpoint = START;
       time = 0; score = 0; progress = 0; catches = 0; timesSpotted = 0; fusesCut = 0; podsThrown = 0; decoyed = 0;
@@ -363,6 +466,26 @@ function setup(kit: Kit): Game {
       time += dt;
       grace = Math.max(0, grace - dt);
       caughtFlash = Math.max(0, caughtFlash - dt * 1.5);
+      alertFlash = Math.max(0, alertFlash - dt * 0.8);
+      houndSaidIn = Math.max(0, houndSaidIn - dt);
+      soaked = Math.max(0, soaked - dt);
+
+      // The opening teaches by play: a few nudges, each only if the player has not found it already.
+      if (hintAt === 0 && time > 16) {
+        hintAt = 1;
+        kit.hud.say('Sneak to move quietly. Broken glass and running sprinklers carry a long way.', 4);
+      } else if (hintAt === 1 && time > 34) {
+        hintAt = 2;
+        if (world.fuses[NORTH_FUSE].off <= 0 && stage === 'steal') kit.hud.say('The bell jar is wired to the orchid house lights. Cut them at the fuse box on the west wall first.', 5);
+      } else if (hintAt === 2 && time > houndAt - 8 && !hound.loose) {
+        hintAt = 3;
+        kit.hud.say('A dog whines in the dome. The head gardener is waking.', 3.5);
+      }
+      if (!hound.loose && time >= houndAt && stage !== 'climbing') {
+        hound.release();
+        sound.play('howl');
+        kit.hud.say('The hound is off its chain. It follows your scent, not your light: foliage will not hide your trail.', 5);
+      }
 
       // Look.
       camYaw -= input.look.x;
@@ -413,6 +536,7 @@ function setup(kit: Kit): Game {
             crunchIn = sneaking ? 0.9 : 0.45;
             sound.play('crunch');
             noise(player.x, player.z, sneaking ? 7 : sprinting ? 18 : 13);
+            raiseAlarm(sneaking ? 0.005 : 0.02);
             particles.burst(player.x, 0.1, player.z, 8, 1.5, 0.3, 0.06, 1.4, 1.6, 1.9);
             break;
           }
@@ -432,6 +556,20 @@ function setup(kit: Kit): Game {
         noise(player.x, player.z, sneaking ? 4 : 8);
         particles.burst(player.x, 0.1, player.z, 10, 2, 0.4, 0.08, 0.5, 0.7, 0.9);
       }
+      // Water washes scent: running sprinklers wet the floor round them, and a soaked thief leaves no trail for a while.
+      for (const sp of world.sprinklers) if (sp.on) hound.scent.wash(sp.x, sp.z, sp.r + 0.6);
+      if (inSpray) {
+        if (soaked <= 0 && hound.loose) {
+          const washed = hound.scent.wash(player.x, player.z, 14);
+          if (washed > 3) {
+            sound.play('wash');
+            particles.burst(player.x, 1, player.z, 24, 1.6, 0.6, 0.1, 0.6, 1.4, 1.2);
+            if (houndSaidIn <= 0 || hound.state === 'track' || hound.state === 'bay') { houndSaidIn = 5; kit.hud.say('Soaked through: the water has washed your trail away.', 3); }
+          }
+        }
+        soaked = 7;
+      }
+      if (soaked <= 0 && stage !== 'climbing') hound.scent.drop(player.x, player.z);
       rustleIn -= dt;
       if (hidden && speed > 0.8 && rustleIn <= 0) { rustleIn = 0.5; sound.play('rustle'); if (sprinting) noise(player.x, player.z, 6); }
 
@@ -472,6 +610,17 @@ function setup(kit: Kit): Game {
         FUSES.forEach((f, i) => {
           if (world.fuses[i].off <= 0 && Math.hypot(f.x - player.x, f.z - player.z) < 1.9) { kind = 'fuse'; index = i; }
         });
+        cuttings.forEach((c, i) => {
+          if (kind === '' && !c.taken && Math.hypot(c.x - player.x, c.z - player.z) < 1.5) { kind = 'cutting'; index = i; }
+        });
+      }
+      // The bell jar is wired to the orchid house lights: with the power on, it will not lift.
+      const wired = kind === 'orchid' && world.fuses[NORTH_FUSE].off <= 0;
+      const wiredWords = 'The bell jar is wired to the orchid house lights. Cut them at the fuse box on the west wall first.';
+      if (wired && input.pressed('use')) {
+        sound.play('locked');
+        hold = 0;
+        kit.hud.say(wiredWords, 4);
       }
       if (stage === 'steal' && kind === '' && Math.hypot(HATCH.x - player.x, HATCH.z - player.z) < 2.2 && promptFor !== 'hatchEarly') {
         promptFor = 'hatchEarly';
@@ -482,13 +631,15 @@ function setup(kit: Kit): Game {
       if (kind !== '' && prompt !== promptFor) {
         promptFor = prompt;
         const word = useWord(input);
-        if (kind === 'orchid') kit.hud.say(`${word} to lift the bell jar and take the orchid`, 3);
+        if (wired) kit.hud.say(wiredWords, 4);
+        else if (kind === 'orchid') kit.hud.say(`${word} to lift the bell jar and take the orchid`, 3);
         else if (kind === 'hatch') kit.hud.say(`${word} to climb out through the hatch`, 3);
+        else if (kind === 'cutting') kit.hud.say(`${word} to take a cutting of the ${cuttings[index].name}`, 3);
         else kit.hud.say(`${word} to cut the lights in the ${ZONE_NAMES[FUSES[index].zone].toLowerCase()}`, 3);
       }
       if (kind === '' && promptFor !== 'hatchEarly') promptFor = '';
-      const need = kind === 'orchid' ? ORCHID_HOLD : kind === 'hatch' ? CLIMB_HOLD : FUSE_HOLD;
-      const working = kind !== '' && input.held('use') && stage !== 'climbing';
+      const need = kind === 'orchid' ? ORCHID_HOLD : kind === 'hatch' ? CLIMB_HOLD : kind === 'cutting' ? CUTTING_HOLD : FUSE_HOLD;
+      const working = kind !== '' && !wired && input.held('use') && stage !== 'climbing';
       if (working) {
         hold += dt;
         if (kind === 'orchid') world.bellJar.position.y = 1.1 + Math.min(1, hold / need) * 0.9;
@@ -500,7 +651,8 @@ function setup(kit: Kit): Game {
             score += 50;
             sound.play('fuse');
             particles.burst(FUSES[index].x, 1.6, FUSES[index].z, 30, 3, 0.5, 0.1, 2.5, 2.2, 1.2);
-            pendingFix.push({ index, in: hard ? 4 : 6 });
+            pendingFix.push({ index, in: (hard ? 7 : 12) * (alarmLevel >= 3 ? 0.6 : 1 - alarm * 0.4) });
+            raiseAlarm(0.06);
             kit.hud.say(`The ${ZONE_NAMES[FUSES[index].zone].toLowerCase()} goes dark${FUSES[index].zone === 'dome' ? ', searchlight and all' : ''}. Someone will come to fix it.`, 4);
           } else if (kind === 'orchid') {
             stage = 'escape';
@@ -518,7 +670,23 @@ function setup(kit: Kit): Game {
             if (!fourth.active) { watch.setActive(fourth, true); }
             tuning = { walk: tuning.walk * 1.12, run: tuning.run * 1.08, sight: tuning.sight * 1.1, keen: tuning.keen * 1.15 };
             noise(ORCHID.x, ORCHID.z, 12);
-            kit.hud.say('The orchid is yours, and the alarm bell is ringing. Get to the roof hatch on the east wall.', 6);
+            alertFlash = 1;
+            alarm = Math.max(alarm, ORCHID_ALARM_FLOOR);
+            alarmLevel = Math.max(alarmLevel, levelOf(alarm));
+            hound.setOnTrail();
+            particles.burst(ORCHID.x, 1.6, ORCHID.z, 60, 4, 1.2, 0.2, 2.2, 1.2, 2.6);
+            kit.hud.say('The orchid is yours, the bell is ringing and the hound is on your trail. Get to the roof hatch on the east wall.', 6);
+          } else if (kind === 'cutting') {
+            const c = cuttings[index];
+            c.taken = true;
+            cuttingsTaken += 1;
+            score += 300;
+            sound.play('snip');
+            const col = new THREE.Color(c.hue);
+            particles.burst(c.x, 1.2, c.z, 36, 2.4, 0.8, 0.12, col.r * 2, col.g * 2, col.b * 2);
+            kit.hud.say(cuttingsTaken === 1
+              ? `A cutting of the ${c.name}, worth a fortune. But the sap clings: the hound will smell you from further off.`
+              : `A cutting of the ${c.name}. ${cuttingsTaken} of ${cuttings.length}, and your scent grows stronger.`, 4.5);
           } else if (kind === 'hatch') {
             stage = 'climbing';
             climb = 0;
@@ -553,6 +721,7 @@ function setup(kit: Kit): Game {
         const near = watch.guards.filter((g) => g.active && g.state !== 'chase').sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z));
         near.slice(0, 2).forEach((g) => { g.state = 'investigate'; g.target.set(player.x, player.z); g.searchFor = 5; g.suspicion = Math.max(g.suspicion, 0.6); });
         kit.hud.say('The searchlight found you. Watchmen are on their way.', 3);
+        raiseAlarm(0.08);
       }
 
       // Hanging about by the door draws the south watchman.
@@ -563,8 +732,19 @@ function setup(kit: Kit): Game {
         if (g) { g.state = 'investigate'; g.target.set(player.x, player.z); g.searchFor = 6; g.suspicion = Math.max(g.suspicion, 0.5); sound.play('huh'); }
       }
 
-      watch.update(dt, worldTime, { x: player.x, z: player.z, visibility, catchable: grace <= 0 && stage !== 'climbing' && !over }, tuning, events);
+      const catchable = grace <= 0 && stage !== 'climbing' && !over;
+      watch.update(dt, worldTime, { x: player.x, z: player.z, visibility, catchable }, roused(), events);
       if (over) { placeCamera(dt, false); animate(dt, 0, 0); return; }
+      // The hound: each cutting carried makes the trail easier to find.
+      hound.update(dt, worldTime, player.x, player.z, catchable, { track: houndTuning.track * (1 + alarm * 0.08), nose: houndTuning.nose + cuttingsTaken * 1.3 }, houndEvents);
+      if (over) { placeCamera(dt, false); animate(dt, 0, 0); return; }
+
+      // The house alarm settles slowly while nobody is after you, but never below what the theft set off.
+      const hunted = hound.state === 'bay' || watch.guards.some((g) => g.active && g.state === 'chase');
+      if (!hunted) {
+        alarm = Math.max(stage === 'steal' ? 0 : ORCHID_ALARM_FLOOR, alarm - dt * (hard ? 0.0035 : 0.006));
+        alarmLevel = Math.min(alarmLevel, Math.max(levelOf(alarm), stage === 'steal' ? 0 : 2));
+      }
 
       // Climbing out.
       let lift = 0;
@@ -604,26 +784,33 @@ function setup(kit: Kit): Game {
       for (const g of watch.guards) if (g.active) exposure = Math.max(exposure, g.state === 'chase' ? 1 : Math.min(1, g.suspicion));
       placeCamera(dt, false, lift);
       animate(dt, speed, sneaking ? 1 : 0);
-      sound.update(dt, { tension: exposure, spray, alarm: stage !== 'steal' });
+      if (hound.state === 'bay') exposure = Math.max(exposure, 0.8);
+      else if (hound.state === 'track') exposure = Math.max(exposure, 0.35);
+      sound.update(dt, { tension: exposure, spray, alarm: stage !== 'steal' || alarmLevel >= 3 });
 
       // The heads-up display.
       const hud = kit.hud;
-      if (stage === 'steal') hud.objective('Steal the orchid from the north house');
+      const powered = world.fuses[NORTH_FUSE].off <= 0;
+      if (stage === 'steal') hud.objective(powered ? 'Cut the orchid house lights, then steal the orchid' : 'Lift the bell jar and steal the orchid');
       else hud.objective('Climb out through the roof hatch on the east wall');
       hud.meter('seen', 'Noticed', exposure);
       hud.meter('light', 'In the light', Math.min(1, visibility / 1.2));
-      hud.meter('breath', 'Breath', breath);
+      hud.meter('alarm', `Alarm: ${ALARM_NAMES[alarmLevel]}`, alarm);
+      hud.meter('breath', 'Breath', breath < 0.99 ? breath : null);
       hud.counter('pods', 'Seed pods', `${podsHeld} / ${POD_CAPACITY}`);
       hud.counter('caught', 'Caught', `${catches} / ${CATCHES_ALLOWED}`);
+      hud.counter('hound', 'Hound', hound.loose ? HOUND_WORDS[hound.state] : `Out in ${clock(houndAt - time)}`);
+      hud.counter('cuttings', 'Cuttings', cuttingsTaken > 0 ? `${cuttingsTaken} / ${cuttings.length}` : null);
       hud.counter('dawn', 'Dawn in', clock(dawnAt - time));
 
+      const north = FUSES[NORTH_FUSE];
       const goal = stage === 'steal'
-        ? { x: ORCHID.x, y: 2.4, z: ORCHID.z, label: 'Orchid' }
+        ? (powered ? { x: north.x - 1.2, y: 2.4, z: north.z, label: 'Fuse box' } : { x: ORCHID.x, y: 2.4, z: ORCHID.z, label: 'Orchid' })
         : { x: HATCH.x, y: 6.4, z: HATCH.z, label: 'Roof hatch' };
-      const holdLabel = holdKind === 'orchid' ? 'Lifting the bell jar' : holdKind === 'hatch' ? 'Climbing' : 'Cutting the lights';
+      const holdLabel = holdKind === 'orchid' ? 'Lifting the bell jar' : holdKind === 'hatch' ? 'Climbing' : holdKind === 'cutting' ? 'Taking a cutting' : 'Cutting the lights';
       drawOverlay(hud.canvas, hud.layout(), {
         camera, guards: marks(), goal: stage === 'climbing' ? null : goal, playerX: player.x, playerZ: player.z,
-        exposure, caught: caughtFlash, hold: working && hold > 0 ? { progress: hold / need, label: holdLabel } : null,
+        exposure, caught: caughtFlash, alert: alertFlash, hold: working && hold > 0 ? { progress: hold / need, label: holdLabel } : null,
         reducedMotion: kit.reducedMotion, time: worldTime,
       });
     },
@@ -633,6 +820,8 @@ function setup(kit: Kit): Game {
       caughtFlash = Math.max(0, caughtFlash - dt);
       velocity.set(0, 0, 0);
       watch.update(dt, worldTime, { x: player.x, z: player.z, visibility: 0, catchable: false }, tuning, events);
+      hound.update(dt, worldTime, player.x, player.z, false, houndTuning, houndEvents);
+      alertFlash = Math.max(0, alertFlash - dt);
       placeCamera(dt, false, player.y * 0.6);
       animate(dt, 0, 0);
       aim.visible = false;
@@ -653,6 +842,12 @@ function setup(kit: Kit): Game {
           catchesLeft: CATCHES_ALLOWED - catches,
           breath: Math.round(breath * 100) / 100,
           visibility: Math.round(visibility * 100) / 100,
+          alarm: Math.round(alarm * 100) / 100,
+          alarmLevel,
+          houndLoose: hound.loose ? 1 : 0,
+          houndNose: houndTuning.nose + cuttingsTaken * 1.3,
+          cuttings: cuttingsTaken,
+          scentPoints: hound.scent.points.length,
         },
       };
     },

@@ -10,7 +10,8 @@ import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
 import { keepClear } from './hudroom';
 
-export interface GuardMark { x: number; z: number; suspicion: number; chasing: boolean }
+/** A watchman (or, with `hound`, the hound: `chasing` is baying, otherwise on the trail). */
+export interface GuardMark { x: number; z: number; suspicion: number; chasing: boolean; hound?: boolean }
 
 export interface OverlayState {
   camera: THREE.PerspectiveCamera;
@@ -22,6 +23,8 @@ export interface OverlayState {
   exposure: number;
   /** 1 just after being caught, falling to 0. */
   caught: number;
+  /** 1 just after the house alarm rose a level, falling to 0. */
+  alert: number;
   /** The hold ring, or null. */
   hold: { progress: number; label: string } | null;
   reducedMotion: boolean;
@@ -59,6 +62,15 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
   ctx.fillRect(0, 0, w, h);
   if (s.caught > 0.01 && !s.reducedMotion) {
     ctx.fillStyle = `rgba(200, 40, 30, ${(s.caught * 0.35).toFixed(3)})`;
+    ctx.fillRect(0, 0, w, h);
+  }
+  if (s.alert > 0.01 && !s.reducedMotion) {
+    // The house alarm rising: an amber pulse at the edges, twice.
+    const beat = Math.abs(Math.sin(s.alert * Math.PI * 2));
+    const edge = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.56);
+    edge.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    edge.addColorStop(1, `rgba(255, 150, 40, ${(beat * s.alert * 0.4).toFixed(3)})`);
+    ctx.fillStyle = edge;
     ctx.fillRect(0, 0, w, h);
   }
 
@@ -106,7 +118,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
     if (g.suspicion < 0.08 && !g.chasing) continue;
     const at = project(s.camera, g.x, 2.6, g.z, w, h);
     const onScreen = !at.behind && at.sx > left && at.sx < right && at.sy > top && at.sy < bottom;
-    const colour = g.chasing ? '#ff5a4a' : '#ffd166';
+    const colour = g.hound ? (g.chasing ? '#ff9a40' : '#7fe8c8') : g.chasing ? '#ff5a4a' : '#ffd166';
+    const glyph = g.hound ? (g.chasing ? '!!' : '~') : g.chasing ? '!' : '?';
     if (onScreen) {
       // A ring that fills with suspicion, around the mark.
       ctx.lineWidth = 3;
@@ -119,7 +132,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
       ctx.arc(at.sx, at.sy, 15, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, g.chasing ? 1 : g.suspicion));
       ctx.stroke();
       ctx.fillStyle = colour;
-      ctx.fillText(g.chasing ? '!' : '?', at.sx, at.sy + 1);
+      ctx.fillText(glyph, at.sx, at.sy + 1);
     } else {
       // An arrow at the edge of the free room pointing toward him.
       const bearing = Math.atan2(g.x - s.playerX, g.z - s.playerZ);

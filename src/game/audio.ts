@@ -6,7 +6,8 @@ import type { Kit } from '../platform/kit/types';
 
 export type SoundName =
   | 'step' | 'crunch' | 'splash' | 'rustle' | 'throw' | 'pop' | 'pickup' | 'empty' | 'fuse' | 'lightsOn'
-  | 'huh' | 'spotted' | 'caught' | 'orchid' | 'alarm' | 'searchlight' | 'climb' | 'win' | 'lose';
+  | 'huh' | 'spotted' | 'caught' | 'orchid' | 'alarm' | 'searchlight' | 'climb' | 'win' | 'lose'
+  | 'bark' | 'howl' | 'whine' | 'snip' | 'wash' | 'bell' | 'locked';
 
 export interface SoundState {
   /** 0 to 1: how close a watchman is to seeing you. */
@@ -212,6 +213,39 @@ export function createSound(kit: Kit): Sound {
         break;
       case 'climb':
         for (let i = 0; i < 4; i += 1) tone('triangle', 520 + i * 15, 500, t + i * 0.25, 0.002, 0.1, 0.15, 0.4);
+        break;
+      case 'bark':
+        // A deep woof: a falling growl of filtered noise over a dropping tone.
+        tone('sawtooth', 190 + Math.random() * 30, 95, t, 0.01, 0.2, 0.2, 0.6);
+        burst('bandpass', 700, 1.4, t, 0.008, 0.45, 0.16, 300, 0.6);
+        tone('square', 120, 80, t + 0.02, 0.01, 0.06, 0.15, 0.4);
+        break;
+      case 'howl':
+        tone('sawtooth', 300, 520, t, 0.4, 0.07, 1.4, 0.8);
+        tone('sine', 600, 1040, t, 0.4, 0.05, 1.4, 0.8);
+        break;
+      case 'whine':
+        tone('sine', 900, 600, t, 0.05, 0.05, 0.5, 0.4);
+        tone('sine', 820, 560, t + 0.35, 0.05, 0.04, 0.4, 0.4);
+        break;
+      case 'snip':
+        burst('highpass', 5000, 3, t, 0.001, 0.3, 0.04, 5000, 0.2);
+        burst('highpass', 4200, 3, t + 0.09, 0.001, 0.25, 0.05, 4200, 0.2);
+        [7, 12, 19].forEach((n, i) => tone('sine', note(24 + n), note(24 + n), t + 0.12 + i * 0.07, 0.005, 0.07, 0.8, 0.8));
+        break;
+      case 'wash':
+        burst('lowpass', 1800, 0.7, t, 0.05, 0.1, 0.5, 400, 0.4);
+        tone('sine', 1400, 2200, t + 0.1, 0.02, 0.03, 0.3, 0.6);
+        break;
+      case 'bell':
+        // The house bell: a struck, inharmonic clang, rung three times.
+        for (let i = 0; i < 3; i += 1) {
+          [1, 2.76, 5.4].forEach((m, k) => tone('sine', 440 * m, 440 * m, t + i * 0.5, 0.002, 0.12 / (k + 1), 1.2 - k * 0.3, 0.9));
+        }
+        break;
+      case 'locked':
+        tone('square', 220, 220, t, 0.003, 0.05, 0.08, 0);
+        tone('square', 165, 165, t + 0.1, 0.003, 0.05, 0.14, 0);
         break;
       case 'win':
         [0, 7, 12, 16, 19, 24].forEach((n, i) => tone('triangle', note(12 + n), note(12 + n), t + i * 0.12, 0.01, 0.09, 1.6, 0.7));

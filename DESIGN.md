@@ -28,6 +28,9 @@ own overlay on `kit.hud.canvas` (`src/game/overlay.ts`).
 | Hold ring fill | `#c99bff` (the accent) |
 | Screen edge | black, turning red-brown as you are noticed: `rgba(60 × exposure, 8, 10, 0.45 to 0.7)` |
 | Caught flash | `rgba(200, 40, 30, up to 0.35)`, skipped under reduced motion |
+| Hound on the trail | `#7fe8c8` with a `~` |
+| Hound baying | `#ff9a40` with `!!` |
+| Alarm rising | amber edge pulse `rgba(255, 150, 40, up to 0.4)`, skipped under reduced motion |
 
 ### World palette (`src/game/world.ts`, `src/game/textures.ts`, `src/game/index.ts`)
 
@@ -40,6 +43,9 @@ own overlay on `kit.hud.canvas` (`src/game/overlay.ts`).
 | Searchlight | `#dfeeff` spot, beam `#bfd8ff` |
 | Orchid | petals `#e8b8ff`, emissive `#b040ff`, glow `#c070ff` |
 | Seed pods and decoys | `#ffa020` emissive, decoy glow `#ffb040`, aim ring `#ffc35a` |
+| Hound | coat `#3a2c22`, eyes and eye light green `#9cffc0` turning warm as it tracks and bays |
+| Scent trail | green motes, brightness by freshness |
+| Rare cuttings | night jasmine `#fff2c0`, ghost lily `#9fe8ff`, blue vanda `#7f9cff`, moon cactus `#ff8fd0` |
 | Iron | `#1d2622`, metalness 0.75 |
 | Glass | `#9fc8c0`, opacity 0.16, grime alpha map |
 
@@ -57,11 +63,16 @@ cannot change.
 
 ## Components
 
-- **Objective** (kit): "Steal the orchid from the north house", then "Climb out through the roof
-  hatch on the east wall".
-- **Meters** (kit, bottom left): Noticed (the highest suspicion of any watchman), In the light (how
-  visible you are now), Breath (sprint stamina).
-- **Counters** (kit): Seed pods `n / 3`, Caught `n / 3`, Dawn in `m:ss`.
+- **Objective** (kit): "Cut the orchid house lights, then steal the orchid" (while the bell jar is
+  wired), "Lift the bell jar and steal the orchid", then "Climb out through the roof hatch on the east
+  wall".
+- **Meters** (kit, bottom left): Noticed (the highest suspicion of any watchman, or the hound's), In the
+  light (how visible you are now), Alarm with its level in the label (Calm, Uneasy, Roused, Lockdown),
+  Breath (sprint stamina, shown only while not full).
+- **Counters** (kit): Seed pods `n / 3`, Caught `n / 3`, Hound (`Out in m:ss`, Roaming, On your trail,
+  Barking, After a pod, Resting), Cuttings `n / 4` (after the first), Dawn in `m:ss`.
+- **Hound mark** (overlay): like a watchman's mark, with `~` while it is on your trail and `!!` while it
+  bays.
 - **Notices** (kit `say`): prompts named for the device in use ("Hold E", "Hold X", "Hold Use"),
   and what just happened ("The orchid house goes dark. Someone will come to fix it.").
 - **Goal marker** (overlay): a diamond over the orchid or the roof hatch with its distance. When
